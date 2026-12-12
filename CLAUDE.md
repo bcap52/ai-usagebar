@@ -3,6 +3,40 @@
 Notes for Claude Code (and humans) about working in this repo. Keep tight:
 these are invariants we keep almost-forgetting, not a project tour.
 
+## This checkout is bcap52's fork
+
+This is the live Omarchy plugin at `~/.config/omarchy/plugins/akitaonrails.ai-usagebar`.
+`origin` is `bcap52/ai-usagebar` (what `omarchy plugin update` fast-forwards from);
+`upstream` is `akitaonrails/ai-usagebar`. The working branch is `local`, the fork's
+default branch; the fork's `main` mirrors upstream. Commit every change to `local` and
+push to `origin`, so the plugin update never meets uncommitted work. Bring upstream in
+with `git fetch upstream && git merge upstream/main` (this checkout forked from upstream
+`51f6b55`; upstream was 1529 commits ahead on 2026-12-12). After a Rust change, rebuild with
+`cargo build --release` and `install -m755 target/release/ai-usagebar ~/.local/bin/`;
+after a QML change, `omarchy restart shell`.
+
+The user's own layout, deliberately different from upstream:
+
+- **Bar and panel:** a 5-hour and a weekly `Battery.qml` per provider, both providers
+  at once, no provider tabs. `Model.js` `normalizeSection` turns every metric into
+  **% left** (100 − used); severity keeps Rust's used-based value.
+- **Antigravity pool:** `Model.js` `batteryPair` prefers the Gemini rows and falls back
+  to whichever pool arrived. Google's cloud quota API sends no Gemini group; only
+  Antigravity's local server does, so `fetch.rs` `carry_gemini` keeps the last Gemini
+  reading while the app is closed.
+- **Antigravity auth:** `[antigravity] oauth_client_id`/`oauth_client_secret` in the
+  user's config come from the installed app (`/opt/Antigravity/resources/bin/language_server`);
+  that is what lets the cloud fallback refresh the session.
+- **Tokens by model:** `omarchy/model-tokens.py` reads T3 Code's scan caches
+  (`~/.t3/userdata/usage-scan-cache-v18.json`, `usage-antigravity-cache-v1.json`),
+  all time, top 4, into `~/.cache/ai-usagebar/model-tokens.json`. It scans no logs.
+- **Brand marks:** Claude tinted `#D97757`; Antigravity drawn from
+  `icons/antigravity-color.png` (the app icon, white tile cut out).
+- **Light by design:** limits poll every 30 s (`refreshIntervalSec` in `shell.json`;
+  the binary's 60 s cache keeps half the polls local). Keep any new background work
+  incremental and cheap.
+- `omarchy/model.test.mjs` asserts upstream behaviour and fails on this fork.
+
 ## Release checklist — must do all of these
 
 When cutting a new version (patch, minor, or major):

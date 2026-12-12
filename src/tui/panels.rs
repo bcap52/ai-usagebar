@@ -242,6 +242,7 @@ pub fn compact_cells(snapshot: &VendorSnapshot) -> (String, Vec<(String, PaceSev
             [
                 s.session.as_ref().map(|w| pct("S", w.utilization_pct)),
                 s.weekly.as_ref().map(|w| pct("W", w.utilization_pct)),
+                s.argon_weekly.as_ref().map(|w| pct("A", w.utilization_pct)),
             ]
             .into_iter()
             .flatten()
@@ -863,23 +864,29 @@ fn antigravity_sections(
     s: &crate::usage::AntigravitySnapshot,
     now: DateTime<Utc>,
 ) -> SectionBuilder {
-    use crate::antigravity::vendor::{GROUP_PRIMARY, GROUP_THIRD_PARTY};
+    use crate::antigravity::vendor::{GROUP_ARGON, GROUP_PRIMARY, GROUP_THIRD_PARTY};
 
     let mut v = SectionBuilder::new(vec![Section::Title {
         left: s.plan.clone(),
         right: None,
     }]);
-    for (heading, primary, third_party) in [
+    for (heading, primary, third_party, argon) in [
         (
             "Session",
             s.session.as_ref(),
             s.third_party_session.as_ref(),
+            s.argon_session.as_ref(),
         ),
-        ("Weekly", s.weekly.as_ref(), s.third_party_weekly.as_ref()),
+        (
+            "Weekly",
+            s.weekly.as_ref(),
+            s.third_party_weekly.as_ref(),
+            s.argon_weekly.as_ref(),
+        ),
     ] {
         // A cadence no bucket reported gets no heading either — an empty
         // "Session" with nothing under it reads as a failed fetch.
-        if primary.is_none() && third_party.is_none() {
+        if primary.is_none() && third_party.is_none() && argon.is_none() {
             continue;
         }
         v.push(Section::Spacer);
@@ -892,6 +899,9 @@ fn antigravity_sections(
         }
         if let Some(w) = third_party {
             push_window(&mut v, GROUP_THIRD_PARTY, w, now, 5, false);
+        }
+        if let Some(w) = argon {
+            push_window(&mut v, GROUP_ARGON, w, now, 5, false);
         }
     }
     // Figures read from the Cloud Code API fallback can lag what the local
@@ -3049,6 +3059,8 @@ mod tests {
             weekly: None,
             third_party_session: None,
             third_party_weekly: None,
+            argon_session: None,
+            argon_weekly: None,
         })
     }
 

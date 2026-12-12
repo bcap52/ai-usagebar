@@ -28,15 +28,18 @@ pub const DEFAULT_FORMAT: &str = "{icon} {session_pct}% · {weekly_pct}%";
 /// carry no window suffix of their own.
 pub const GROUP_PRIMARY: &str = "Gemini";
 pub const GROUP_THIRD_PARTY: &str = "Claude & GPT OSS";
+pub const GROUP_ARGON: &str = "Argon";
 
-/// Every window this vendor reports, in dropdown order: the two 5-hour windows
-/// under "Session", then the two weekly ones under "Weekly".
-fn windows(snap: &AntigravitySnapshot) -> [(&'static str, Option<&UsageWindow>); 4] {
+/// Every window this vendor reports, in dropdown order: the three 5-hour windows
+/// under "Session", then the three weekly ones under "Weekly".
+fn windows(snap: &AntigravitySnapshot) -> [(&'static str, Option<&UsageWindow>); 6] {
     [
         (GROUP_PRIMARY, snap.session.as_ref()),
         (GROUP_THIRD_PARTY, snap.third_party_session.as_ref()),
+        (GROUP_ARGON, snap.argon_session.as_ref()),
         (GROUP_PRIMARY, snap.weekly.as_ref()),
         (GROUP_THIRD_PARTY, snap.third_party_weekly.as_ref()),
+        (GROUP_ARGON, snap.argon_weekly.as_ref()),
     ]
 }
 
@@ -82,6 +85,10 @@ pub fn build_placeholders(
         optional(snap.third_party_session.as_ref(), GROUP_THIRD_PARTY);
     let (tp_wk_model, tp_wk_pct, tp_wk_reset, tp_wk_elapsed) =
         optional(snap.third_party_weekly.as_ref(), GROUP_THIRD_PARTY);
+    let (argon_5h_model, argon_5h_pct, argon_5h_reset, argon_5h_elapsed) =
+        optional(snap.argon_session.as_ref(), GROUP_ARGON);
+    let (argon_wk_model, argon_wk_pct, argon_wk_reset, argon_wk_elapsed) =
+        optional(snap.argon_weekly.as_ref(), GROUP_ARGON);
 
     placeholders(vec![
         ("icon", "󰧑".to_string()),
@@ -108,17 +115,30 @@ pub fn build_placeholders(
         ("extra_pct", tp_wk_pct),
         ("extra_reset", tp_wk_reset),
         ("extra_elapsed", tp_wk_elapsed),
+        ("argon_5h_model", argon_5h_model),
+        ("argon_5h_pct", argon_5h_pct),
+        ("argon_5h_reset", argon_5h_reset),
+        ("argon_5h_elapsed", argon_5h_elapsed),
+        ("argon_wk_model", argon_wk_model),
+        ("argon_wk_pct", argon_wk_pct),
+        ("argon_wk_reset", argon_wk_reset),
+        ("argon_wk_elapsed", argon_wk_elapsed),
     ])
 }
 
 /// Worst of **all four** windows. Grading on the Gemini pool alone would show a
 /// calm panel while the Claude & GPT OSS pool is exhausted.
 pub fn severity(snap: &AntigravitySnapshot) -> PaceSeverity {
-    let worst = windows(snap)
-        .iter()
-        .filter_map(|(_, w)| w.map(|w| w.utilization_pct))
-        .max()
-        .unwrap_or(0);
+    let worst = [
+        snap.session.as_ref(),
+        snap.weekly.as_ref(),
+        snap.third_party_session.as_ref(),
+        snap.third_party_weekly.as_ref(),
+    ]
+    .into_iter()
+    .filter_map(|w| w.map(|w| w.utilization_pct))
+    .max()
+    .unwrap_or(0);
     if worst >= 90 {
         PaceSeverity::Critical
     } else if worst >= 75 {
@@ -207,11 +227,13 @@ fn render_tooltip(
         lines.push(TooltipLine::Body(format!(
             " <span font_weight='bold' foreground='{fg}'>  {icon}  {heading}</span>"
         )));
-        for (slot, (label, window)) in all.iter().enumerate().skip(group_idx * 2).take(2) {
+        let mut first = true;
+        for (_slot, (label, window)) in all.iter().enumerate().skip(group_idx * 3).take(3) {
             let Some(w) = window else { continue };
-            if slot % 2 == 1 {
+            if !first {
                 lines.push(TooltipLine::Body("".into()));
             }
+            first = false;
             push_window(
                 &mut lines,
                 &format!("  󰆧  {}", escape(label)),
@@ -285,6 +307,8 @@ mod tests {
             weekly: Some(window(8, "2026-07-28T17:39:58Z", true)),
             third_party_session: Some(window(75, "2026-07-22T16:30:00Z", false)),
             third_party_weekly: Some(window(0, "2026-07-29T12:47:00Z", true)),
+            argon_session: None,
+            argon_weekly: None,
         }
     }
 

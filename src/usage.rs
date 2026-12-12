@@ -433,6 +433,10 @@ pub struct AntigravitySnapshot {
     pub third_party_session: Option<UsageWindow>,
     /// Claude/GPT group, weekly window.
     pub third_party_weekly: Option<UsageWindow>,
+    /// Argon group, 5-hour window.
+    pub argon_session: Option<UsageWindow>,
+    /// Argon group, weekly window.
+    pub argon_weekly: Option<UsageWindow>,
 }
 
 impl Eq for AntigravitySnapshot {}

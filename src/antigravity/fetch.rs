@@ -159,6 +159,11 @@ pub async fn fetch_snapshot_at(
 
     match live {
         Ok(snap) => {
+            let snap = if snap.source == AntigravitySource::Remote {
+                carry_gemini(snap, cache.maybe_payload().ok().flatten().as_deref(), now)
+            } else {
+                snap
+            };
             let bytes = serde_json::to_vec(&snap_to_json(&snap))?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
@@ -673,6 +678,8 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
     let mut gemini_weekly = None;
     let mut tp_5h = None;
     let mut tp_weekly = None;
+    let mut argon_5h = None;
+    let mut argon_weekly = None;
     // What the response actually offered, so a summary we cannot use says so
     // instead of only naming what it wanted. Bucket ids and group names are
     // quota vocabulary, not account data.
@@ -696,25 +703,31 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
                 // so it cannot overwrite a known slot.
                 continue;
             };
-            let is_gemini = if id.starts_with("gemini") {
-                true
-            } else if id.starts_with("3p") {
-                false
-            } else if group_name.contains("Gemini") {
-                true
-            } else if group_name.contains("Claude") || group_name.contains("GPT") {
-                false
+            let (is_gemini, is_tp, is_argon) = if id.contains("argon")
+                || group_name.to_lowercase().contains("argon")
+            {
+                (false, false, true)
+            } else if id.starts_with("3p")
+                || group_name.contains("Claude")
+                || group_name.contains("GPT")
+            {
+                (false, true, false)
+            } else if id.starts_with("gemini") || group_name.contains("Gemini") {
+                (true, false, false)
             } else {
                 // Likewise, an unrelated future group is not implicitly the
                 // third-party pool.
                 continue;
             };
 
-            let (slot, slot_name) = match (is_gemini, is_weekly) {
-                (true, false) => (&mut gemini_5h, "Gemini 5h"),
-                (true, true) => (&mut gemini_weekly, "Gemini weekly"),
-                (false, false) => (&mut tp_5h, "Claude/GPT 5h"),
-                (false, true) => (&mut tp_weekly, "Claude/GPT weekly"),
+            let (slot, slot_name) = match (is_gemini, is_tp, is_argon, is_weekly) {
+                (true, false, false, false) => (&mut gemini_5h, "Gemini 5h"),
+                (true, false, false, true) => (&mut gemini_weekly, "Gemini weekly"),
+                (false, true, false, false) => (&mut tp_5h, "Claude/GPT 5h"),
+                (false, true, false, true) => (&mut tp_weekly, "Claude/GPT weekly"),
+                (false, false, true, false) => (&mut argon_5h, "Argon 5h"),
+                (false, false, true, true) => (&mut argon_weekly, "Argon weekly"),
+                _ => unreachable!(),
             };
             let parsed = usage_window(bucket, is_weekly)?;
             if slot.replace(parsed).is_some() {
@@ -728,7 +741,13 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
     // Not every product offers every window: Antigravity CLI 1.1.22 returns
     // weekly buckets only. One recognised window is enough to render — what
     // must never happen is showing a figure for a window that did not arrive.
-    if gemini_5h.is_none() && gemini_weekly.is_none() && tp_5h.is_none() && tp_weekly.is_none() {
+    if gemini_5h.is_none()
+        && gemini_weekly.is_none()
+        && tp_5h.is_none()
+        && tp_weekly.is_none()
+        && argon_5h.is_none()
+        && argon_weekly.is_none()
+    {
         return Err(no_usable_bucket(&seen));
     }
 
@@ -742,6 +761,8 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
         weekly: gemini_weekly,
         third_party_session: tp_5h,
         third_party_weekly: tp_weekly,
+        argon_session: argon_5h,
+        argon_weekly: argon_weekly,
     })
 }
 
@@ -1274,6 +1295,48 @@ fn parse_proc_net_line(line: &str) -> Option<(u16, u64)> {
 // Cache
 // ---------------------------------------------------------------------------
 
+/// Google's cloud quota endpoint sends no Gemini group; only Antigravity's own
+/// local server reports it. While Antigravity is closed, keep the Gemini windows
+/// it last reported (nothing spends that quota with the app shut), and once a
+/// window's reset has passed, show it as rolled over (0% used, not started).
+/// shortcut: usage from another machine on the same account is not seen until
+/// Antigravity opens here; upgrade if Google ever exposes Gemini in the cloud API.
+fn carry_gemini(
+    mut snap: AntigravitySnapshot,
+    previous: Option<&[u8]>,
+    now: DateTime<Utc>,
+) -> AntigravitySnapshot {
+    let Some(prev) = previous.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+    else {
+        return snap;
+    };
+    let carried = |pct_key: &str, reset_key: &str, weekly: bool| -> Option<UsageWindow> {
+        let pct = prev.get(pct_key)?.as_i64().filter(|p| (0..=100).contains(p))?;
+        let reset = prev
+            .get(reset_key)
+            .and_then(|v| v.as_str())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc));
+        let rolled = reset.is_some_and(|r| r <= now);
+        Some(UsageWindow {
+            utilization_pct: if rolled { 0 } else { pct as i32 },
+            resets_at: if rolled { None } else { reset },
+            window_duration: if weekly {
+                chrono::Duration::days(7)
+            } else {
+                chrono::Duration::hours(5)
+            },
+        })
+    };
+    if snap.session.is_none() {
+        snap.session = carried("session_pct", "session_reset", false);
+    }
+    if snap.weekly.is_none() {
+        snap.weekly = carried("weekly_pct", "weekly_reset", true);
+    }
+    snap
+}
+
 fn fallback_silent(cache: &Cache, now: DateTime<Utc>, original: AppError) -> Result<FetchOutcome> {
     crate::outcome::fallback(cache, None, original, |bytes| {
         parse_cache_at(bytes, None, now)
@@ -1330,6 +1393,8 @@ fn expired_window(snap: &AntigravitySnapshot, now: DateTime<Utc>) -> Option<&'st
         ("Gemini weekly", snap.weekly.as_ref()),
         ("Claude & GPT OSS 5h", snap.third_party_session.as_ref()),
         ("Claude & GPT OSS weekly", snap.third_party_weekly.as_ref()),
+        ("Argon 5h", snap.argon_session.as_ref()),
+        ("Argon weekly", snap.argon_weekly.as_ref()),
     ]
     .into_iter()
     .find(|(_, w)| w.and_then(|w| w.resets_at).is_some_and(|r| r <= now))
@@ -1394,6 +1459,29 @@ pub fn parse_cache_at(
         }))
     };
 
+    let optional_loose = |pct_key: &'static str, reset_key: &str, weekly: bool| {
+        let Some(val) = v.get(pct_key) else {
+            return Ok(None);
+        };
+        if val.is_null() {
+            return Ok(None);
+        }
+        let Some(pct) = val.as_i64().filter(|pct| (0..=100).contains(pct)) else {
+            return Err(AppError::Schema(format!(
+                "antigravity: cached {pct_key} must be an integer in 0..=100"
+            )));
+        };
+        Ok::<_, AppError>(Some(UsageWindow {
+            utilization_pct: pct as i32,
+            resets_at: parse_reset(&v[reset_key], reset_key)?,
+            window_duration: if weekly {
+                chrono::Duration::days(7)
+            } else {
+                chrono::Duration::hours(5)
+            },
+        }))
+    };
+
     let snap = AntigravitySnapshot {
         plan: v["plan"].as_str().unwrap_or(DEFAULT_PLAN).to_string(),
         account: cached_account.unwrap_or_default().to_string(),
@@ -1406,6 +1494,8 @@ pub fn parse_cache_at(
         weekly: optional("weekly_pct", "weekly_reset", true)?,
         third_party_session: optional("tp_session_pct", "tp_session_reset", false)?,
         third_party_weekly: optional("tp_weekly_pct", "tp_weekly_reset", true)?,
+        argon_session: optional_loose("argon_session_pct", "argon_session_reset", false)?,
+        argon_weekly: optional_loose("argon_weekly_pct", "argon_weekly_reset", true)?,
     };
 
     // A cache with no window left is not a snapshot; refetch rather than draw
@@ -1414,6 +1504,8 @@ pub fn parse_cache_at(
         && snap.weekly.is_none()
         && snap.third_party_session.is_none()
         && snap.third_party_weekly.is_none()
+        && snap.argon_session.is_none()
+        && snap.argon_weekly.is_none()
     {
         return Err(AppError::Schema(
             "antigravity cache holds no usable window; refetching".into(),
@@ -1441,12 +1533,40 @@ pub fn snap_to_json(snap: &AntigravitySnapshot) -> serde_json::Value {
         "tp_session_reset": snap.third_party_session.as_ref().and_then(|w| w.resets_at.map(|dt| dt.to_rfc3339())),
         "tp_weekly_pct": snap.third_party_weekly.as_ref().map(|w| w.utilization_pct),
         "tp_weekly_reset": snap.third_party_weekly.as_ref().and_then(|w| w.resets_at.map(|dt| dt.to_rfc3339())),
+        "argon_session_pct": snap.argon_session.as_ref().map(|w| w.utilization_pct),
+        "argon_session_reset": snap.argon_session.as_ref().and_then(|w| w.resets_at.map(|dt| dt.to_rfc3339())),
+        "argon_weekly_pct": snap.argon_weekly.as_ref().map(|w| w.utilization_pct),
+        "argon_weekly_reset": snap.argon_weekly.as_ref().and_then(|w| w.resets_at.map(|dt| dt.to_rfc3339())),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_snapshot_keeps_last_gemini_and_rolls_expired_windows() {
+        let prev = br#"{"session_pct":40,"session_reset":"2026-07-22T11:00:00Z",
+            "weekly_pct":70,"weekly_reset":"2026-07-25T00:00:00Z"}"#;
+        let mut bare = parsed();
+        bare.session = None;
+        bare.weekly = None;
+        let snap = carry_gemini(bare.clone(), Some(prev), now());
+        let session = snap.session.expect("session carried");
+        assert_eq!((session.utilization_pct, session.resets_at), (0, None), "reset passed: rolled over");
+        let weekly = snap.weekly.expect("weekly carried");
+        assert_eq!(weekly.utilization_pct, 70);
+        assert!(weekly.resets_at.is_some());
+        // A fresh Gemini figure is never overwritten, and no cache changes nothing.
+        let mut live = bare;
+        live.weekly = Some(UsageWindow {
+            utilization_pct: 5,
+            resets_at: None,
+            window_duration: chrono::Duration::days(7),
+        });
+        assert_eq!(carry_gemini(live.clone(), Some(prev), now()).weekly.unwrap().utilization_pct, 5);
+        assert_eq!(carry_gemini(live.clone(), None, now()), live);
+    }
 
     /// Captured from a real `RetrieveUserQuotaSummary` response on 2026-07-22
     /// (Antigravity 2.0 build 2.3.1, `agy` 1.1.5), then trimmed. Percentages

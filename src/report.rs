@@ -14,12 +14,14 @@
 //! So this file only enumerates, projects, and formats — no vendor
 //! ever needs to know it exists.
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::config::Config;
-use crate::tui::app::{TabId, TabSource, TabState, refresh_one, tabs_with_desktop};
+use crate::tui::app::{TabId, TabSource, TabState, refresh_one_with_ttl, tabs_with_desktop};
 use crate::tui::panels::{Section, sections_with_metadata_for};
 
 /// Matches the widget's `--pace-tolerance` default; only affects the pacing
@@ -110,7 +112,7 @@ impl ReportSection {
 /// console subprocess. Errors are the same user-facing strings `usage` would
 /// print.
 pub async fn collect_json() -> std::result::Result<String, String> {
-    let (entries, primary) = collect_entries().await?;
+    let (entries, primary) = collect_entries(false).await?;
     Ok(render_json_for_primary(&entries, primary))
 }
 
@@ -127,7 +129,7 @@ pub async fn collect_entry_json(entry_id: &str) -> std::result::Result<String, S
     if tabs.is_empty() {
         return Err(format!("no enabled provider matches {entry_id}"));
     }
-    let entries = collect_entries_for(&client, &config, &tabs).await;
+    let entries = collect_entries_for(&client, &config, &tabs, None).await;
     Ok(render_json_entries(&entries))
 }
 
@@ -141,7 +143,9 @@ fn tabs_matching(tabs: &[TabId], entry_id: &str) -> Vec<TabId> {
         .collect()
 }
 
-async fn collect_entries() -> std::result::Result<(Vec<Entry>, Option<&'static str>), String> {
+async fn collect_entries(
+    force: bool,
+) -> std::result::Result<(Vec<Entry>, Option<&'static str>), String> {
     let config = Config::load().map_err(|error| error.user_message())?;
     let client = crate::widget::run::http_client().map_err(|error| error.user_message())?;
     let tabs = tabs_with_desktop(&config);
@@ -151,7 +155,8 @@ async fn collect_entries() -> std::result::Result<(Vec<Entry>, Option<&'static s
             crate::config::config_path_hint()
         ));
     }
-    let entries = collect_entries_for(&client, &config, &tabs).await;
+    let ttl_override = force.then_some(Duration::ZERO);
+    let entries = collect_entries_for(&client, &config, &tabs, ttl_override).await;
     Ok((entries, config.ui.primary.map(|vendor| vendor.slug())))
 }
 
@@ -159,19 +164,24 @@ async fn collect_entries_for(
     client: &reqwest::Client,
     config: &Config,
     tabs: &[TabId],
+    ttl_override: Option<Duration>,
 ) -> Vec<Entry> {
     // Sequential on purpose: several of these share a per-vendor cache lock,
     // and firing every account at Anthropic at once is a good way to get
     // rate-limited for no gain on a handful of entries.
     let mut entries = Vec::with_capacity(tabs.len());
     for tab in tabs {
-        entries.push(entry_for(client, config, tab).await);
+        entries.push(entry_for(client, config, tab, ttl_override).await);
     }
     entries
 }
 
 pub async fn run(json: bool) -> i32 {
-    let (entries, primary) = match collect_entries().await {
+    run_with_force(json, false).await
+}
+
+pub async fn run_with_force(json: bool, force: bool) -> i32 {
+    let (entries, primary) = match collect_entries(force).await {
         Ok(pair) => pair,
         Err(message) => {
             eprintln!("ai-usagebar usage: {message}");
@@ -187,8 +197,13 @@ pub async fn run(json: bool) -> i32 {
     report_exit_code(&entries)
 }
 
-async fn entry_for(client: &reqwest::Client, config: &Config, tab: &TabId) -> Entry {
-    let state = refresh_one(client, config, tab).await;
+async fn entry_for(
+    client: &reqwest::Client,
+    config: &Config,
+    tab: &TabId,
+    ttl_override: Option<Duration>,
+) -> Entry {
+    let state = refresh_one_with_ttl(client, config, tab, ttl_override).await;
     entry_from_state_with_config(config, tab, &state, Utc::now())
 }
 

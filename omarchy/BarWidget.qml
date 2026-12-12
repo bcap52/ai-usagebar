@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import qs.Ui
 
@@ -43,6 +44,26 @@ BarWidget {
   function launchDashboard() {
     if (root.bar) root.bar.run("omarchy-launch-floating-terminal-with-presentation ai-usagebar-tui")
     root.close()
+  }
+
+  IpcHandler {
+    target: "akitaonrails.ai-usagebar"
+    function toggle(): string { root.toggle(); return "ok" }
+    function open(): string { root.open(); return "ok" }
+    function close(): string { root.close(); return "ok" }
+    function refresh(): string { root.refresh(); return "ok" }
+    function select(id: string): string {
+      if (root.panelItem) {
+        root.panelItem.selectEntryById(id)
+        root.open()
+        return "ok"
+      }
+      return "no-panel"
+    }
+    function debugStatus(): string {
+      if (!root.panelItem) return "panelItem is null, status=" + panelLoader.status
+      return "opened=" + root.panelItem.opened + " anchor=" + (root.panelItem.anchorItem !== null) + " bar=" + (root.panelItem.bar !== null) + " btnWin=" + (button.QsWindow && button.QsWindow.window !== null)
+    }
   }
 
   function injectPanel() {
@@ -104,30 +125,98 @@ BarWidget {
       Repeater {
         model: root.panelItem ? root.panelItem.barChips : []
 
-        Row {
-          spacing: Style.space(4)
+        Item {
+          id: chipItem
+          implicitWidth: chipInnerRow.implicitWidth
+          implicitHeight: chipInnerRow.implicitHeight
+          width: implicitWidth
+          height: implicitHeight
 
-          BrandMark {
-            anchors.verticalCenter: parent.verticalCenter
-            brand: modelData.brand || ""
-            fallback: modelData.icon || "󰚩"
-            foreground: modelData.alarming && button.useActiveColor
-              ? button.activeColor
-              : button.foreground
-            fontFamily: button.fontFamily
-            fontSize: button.fontSize
+          Row {
+            id: chipInnerRow
+            spacing: Style.space(4)
+            anchors.centerIn: parent
+
+            BrandMark {
+              anchors.verticalCenter: parent.verticalCenter
+              brand: modelData.brand || ""
+              fallback: modelData.icon || "󰚩"
+              foreground: modelData.alarming && button.useActiveColor
+                ? button.activeColor
+                : button.foreground
+              fontFamily: button.fontFamily
+              fontSize: Math.round(button.fontSize * 1.5)
+            }
+
+            Text {
+              visible: modelData.label !== ""
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: modelData.label
+              color: modelData.alarming && button.useActiveColor
+                ? button.activeColor
+                : button.foreground
+              font.family: button.fontFamily
+              font.pixelSize: button.fontSize
+            }
+
+            // 5-hour battery + % left
+            Battery {
+              visible: !!modelData.h5
+              anchors.verticalCenter: parent.verticalCenter
+              percent: modelData.h5 ? modelData.h5.percent : -1
+              color: modelData.h5 ? modelData.h5.color : button.foreground
+              cells: 8
+              cellWidth: 3
+              cellHeight: Math.round(button.fontSize * 0.62)
+            }
+
+            Text {
+              visible: !!modelData.h5
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: modelData.h5 ? modelData.h5.percent + "%" : ""
+              color: button.foreground
+              font.family: button.fontFamily
+              font.pixelSize: button.fontSize
+            }
+
+            // Weekly: smaller, dimmer battery + %
+            Row {
+              visible: !!modelData.wk
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(3)
+              leftPadding: Style.space(3)
+              opacity: 0.72
+
+              Battery {
+                anchors.verticalCenter: parent.verticalCenter
+                percent: modelData.wk ? modelData.wk.percent : -1
+                color: modelData.wk ? modelData.wk.color : button.foreground
+                cells: 5
+                cellWidth: 2
+                cellHeight: Math.round(button.fontSize * 0.42)
+                border: 1
+                gap: 1
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: modelData.wk ? modelData.wk.percent + "%" : ""
+                color: button.foreground
+                font.family: button.fontFamily
+                font.pixelSize: Math.round(button.fontSize * 0.85)
+              }
+            }
           }
 
-          Text {
-            visible: modelData.label !== ""
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: modelData.label
-            color: modelData.alarming && button.useActiveColor
-              ? button.activeColor
-              : button.foreground
-            font.family: button.fontFamily
-            font.pixelSize: button.fontSize
+          MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.PointingHandCursor
+            // The panel shows every provider at once, so any chip just toggles it.
+            onClicked: root.toggle()
           }
         }
       }

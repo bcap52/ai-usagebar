@@ -33,13 +33,19 @@ Panel {
   property bool loading: true
   property int lastExitCode: 0
   property bool refreshQueued: false
+  property bool queuedForce: false
   property double lastSuccessfulMs: 0
   property double nowMs: Date.now()
   property bool cursorActive: false
   property bool settingsOpen: false
 
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  property var modelRows: []
+
+  // 30 s poll: the binary caches each provider for 60 s, so limits are at most
+  // ~1 min old while every other poll is a 0.02 s cache read.
   readonly property int refreshIntervalSec: Math.max(30, Math.min(3600,
-    Number(setting("refreshIntervalSec", 300)) || 300))
+    Number(setting("refreshIntervalSec", 30)) || 30))
   readonly property string configuredProvider: String(setting("provider", "") || "").trim()
   readonly property string rememberedEntryId: String(setting("lastSelectedEntryId", "") || "").trim()
   readonly property bool showValue: Model.booleanSetting(setting("showValue", true), true)
@@ -49,6 +55,27 @@ Panel {
   readonly property var visibleEntries: Model.filteredEntries(entries, configuredProvider)
   readonly property int entryIndex: Model.selectedIndex(visibleEntries, selectedEntryId)
   readonly property var entry: entryIndex >= 0 ? visibleEntries[entryIndex] : null
+  readonly property bool isClaudeSelected: entry && (entry.id === "anthropic" || entry.brand === "anthropic" || entry.name === "anthropic")
+
+  function formatTokenCount(n) {
+    if (n === undefined || n === null) return "0"
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + "B"
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M"
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "K"
+    return String(n)
+  }
+
+  // All-time top 4 models, Claude and Gemini together (model-tokens.py).
+  readonly property var claudeModels: modelRows
+
+  function modelTooltip(row) {
+    if (!row) return ""
+    return "In " + formatTokenCount(row.input)
+      + " · out " + formatTokenCount(row.output)
+      + " · cache read " + formatTokenCount(row.cacheRead)
+      + " · cache write " + formatTokenCount(row.cacheWrite)
+  }
+
   readonly property string entryFetchedAt: {
     if (!entry) return ""
     return String(entry.fetched_at || "")
@@ -61,9 +88,9 @@ Panel {
   // they render as a breakdown of the meter above, not peers of it.
   readonly property var entrySections: entry ? Model.groupedSections(entry.sections) : []
   readonly property bool filterMiss: configuredProvider !== "" && entries.length > 0 && visibleEntries.length === 0
-  readonly property bool entryAlarming: Model.isAlarming(entry)
+  readonly property bool entryAlarming: Model.isAlarming(entry, barWindow)
   readonly property bool alarming: loadError !== "" || filterMiss
-    || (showAll ? Model.anyAlarming(visibleEntries) : entryAlarming)
+    || (showAll ? Model.anyAlarming(visibleEntries, barWindow) : entryAlarming)
 
   function alpha(color, opacity) {
     return Qt.rgba(color.r, color.g, color.b, opacity)
@@ -138,29 +165,45 @@ Panel {
     var wrapped = ((index % visibleEntries.length) + visibleEntries.length) % visibleEntries.length
     selectedEntryId = visibleEntries[wrapped].id
     persistSelection(selectedEntryId)
-    if (providerList.visible) providerList.forceLayout()
     if (panelFlick) panelFlick.contentY = 0
   }
 
-  function startRefresh() {
+  function selectEntryById(id) {
+    if (visibleEntries.length === 0) return
+    for (var i = 0; i < visibleEntries.length; i++) {
+      if (visibleEntries[i].id === id) {
+        selectEntry(i)
+        return
+      }
+    }
+  }
+
+  function startRefresh(force) {
+    var forced = force === true
     if (usageProcess.running) {
       refreshQueued = true
+      queuedForce = queuedForce || forced
       return
     }
     refreshQueued = false
+    queuedForce = false
     commandStdout = ""
     commandStderr = ""
     if (entries.length === 0) loading = true
+    usageProcess.command = forced
+      ? ["/usr/bin/env", "ai-usagebar", "usage", "--json", "--force"]
+      : ["/usr/bin/env", "ai-usagebar", "usage", "--json"]
     usageProcess.running = true
   }
 
   function finishRefresh() {
     var parsed = Model.parseReport(commandStdout)
+    nowMs = Date.now()
     if (parsed.ok) {
       primaryProvider = parsed.primary
       entries = parsed.entries
       loadError = ""
-      lastSuccessfulMs = Date.now()
+      lastSuccessfulMs = nowMs
       syncSelection()
     } else {
       var detail = commandStderr.trim()
@@ -169,10 +212,14 @@ Panel {
         : (detail !== "" ? Model.errorMessage(detail) : parsed.error)
     }
     loading = false
-    if (refreshQueued) Qt.callLater(startRefresh)
+    if (refreshQueued) {
+      var nextForce = queuedForce
+      queuedForce = false
+      Qt.callLater(function() { startRefresh(nextForce) })
+    }
   }
 
-  function refresh() { startRefresh() }
+  function refresh() { startRefresh(true) }
 
   function openSettings() {
     settingsOpen = true
@@ -212,16 +259,15 @@ Panel {
 
   function statusMessage() {
     if (filterMiss) return "No configured entry matches ‘" + configuredProvider + "’. Clear the provider setting or use an id from ai-usagebar usage --json."
-    if (entry && entry.error !== "") return entry.error
+    // Per-provider errors and cached state show on that provider's cards.
     if (loadError !== "") return entries.length > 0
       ? "Refresh failed; showing the previous report. " + loadError
       : loadError
-    if (entry && entry.stale) return "Cached data · the provider could not supply a fresh response."
     return ""
   }
 
   function statusIsUrgent() {
-    return filterMiss || (entry && entry.error !== "") || loadError !== ""
+    return filterMiss || loadError !== ""
   }
 
   function heroMeta() {
@@ -246,8 +292,10 @@ Panel {
   function tooltipText() {
     if (showAll && visibleEntries.length > 0) {
       var chips = []
-      for (var i = 0; i < visibleEntries.length; i++) {
-        var item = visibleEntries[i]
+      var readyList = visibleEntries.filter(function(item) { return item.status === "ready" || !item.error })
+      var list = readyList.length > 0 ? readyList : visibleEntries
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i]
         var bit = Model.providerName(item)
         var value = Model.autoTextSafe(Model.headline(item, barWindow).text).trim()
         if (value !== "") bit += " · " + value
@@ -320,6 +368,39 @@ Panel {
     }
   }
 
+  // model-tokens.py turns T3 Code's scan caches into a tiny all-time top 4.
+  // It exits at once unless T3 rescanned, so a 5-minute check costs ~0.03 s.
+  FileView {
+    id: modelTokensFile
+    path: root.homeDir + "/.cache/ai-usagebar/model-tokens.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var parsed = JSON.parse(text())
+        root.modelRows = parsed && Array.isArray(parsed.rows) ? parsed.rows : []
+      } catch (e) {
+        root.modelRows = []
+      }
+    }
+    onLoadFailed: root.modelRows = []
+  }
+
+  Process {
+    id: modelTokensProcess
+    running: false
+    command: ["/usr/bin/env", "python3", "-I", String(Qt.resolvedUrl("model-tokens.py")).replace(/^file:\/\//, "")]
+  }
+
+  Timer {
+    interval: 5 * 60 * 1000
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: if (!modelTokensProcess.running) modelTokensProcess.running = true
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -371,20 +452,18 @@ Panel {
 
           PanelHero {
             width: parent.width
-            title: root.settingsOpen ? "Settings"
-              : (root.entry ? Model.providerName(root.entry) : "AI usage")
-            meta: root.settingsOpen ? "Display, provider & API keys" : root.heroMeta()
-            detail: root.settingsOpen
-              ? "Existing configuration stays in place until you save."
-              : (root.entry && root.summary.text !== "Ready" ? Model.autoTextSafe(root.summary.text) : "")
+            title: root.settingsOpen ? "Settings" : "AI usage"
+            meta: root.settingsOpen ? "Display, provider & API keys"
+              : (root.loading && root.entries.length === 0 ? "Loading providers" : "5-hour · weekly · % left")
+            detail: root.settingsOpen ? "Existing configuration stays in place until you save." : ""
             foreground: root.foreground
             fontFamily: root.fontFamily
 
             iconComponent: Component {
               BrandMark {
-                brand: root.settingsOpen ? "" : Model.brandIconFile(root.entry)
-                fallback: root.settingsOpen ? "󰒓" : Model.providerIcon(root.entry)
-                foreground: root.entryAlarming ? root.urgent : root.foreground
+                brand: ""
+                fallback: root.settingsOpen ? "󰒓" : "󰚩"
+                foreground: root.statusIsUrgent() ? root.urgent : root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.display
               }
@@ -426,7 +505,7 @@ Panel {
             showProvider: root.showProvider
             showAll: root.showAll
             barWindow: root.barWindow
-            onSaved: root.startRefresh()
+            onSaved: root.startRefresh(true)
             onShowValueRequested: function(enabled) { root.setShowValue(enabled) }
             onShowProviderRequested: function(enabled) { root.setShowProvider(enabled) }
             onShowAllRequested: function(enabled) { root.setShowAll(enabled) }
@@ -435,44 +514,6 @@ Panel {
             onNousLoginRequested: root.openNousLogin()
             onCopilotLoginRequested: root.openCopilotLogin()
             onCloseRequested: root.closeSettings()
-          }
-
-          // Providers wrap into additional rows instead of being clipped by
-          // the panel edge once there are more configured entries than fit
-          // on one line — a fixed-width ListView silently hid entries past
-          // the visible edge, with no way to reach them (see #173).
-          Flow {
-            id: providerList
-            visible: !root.settingsOpen && root.visibleEntries.length > 1
-            width: parent.width
-            height: visible ? childrenRect.height : 0
-            flow: Flow.LeftToRight
-            spacing: Style.spacing.md
-
-            Repeater {
-              model: root.visibleEntries
-
-              delegate: Button {
-                required property var modelData
-                required property int index
-
-                height: Style.spacing.controlHeight
-                width: implicitWidth
-                text: Model.providerName(modelData)
-                selected: index === root.entryIndex
-                hasCursor: root.cursorActive && index === root.entryIndex
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.spacing.controlPaddingY
-                onClicked: {
-                  root.cursorActive = true
-                  root.selectEntry(index)
-                }
-                onHovered: function(isHovered) { if (isHovered) root.cursorActive = true }
-              }
-            }
           }
 
           BorderSurface {
@@ -521,58 +562,122 @@ Panel {
             }
           }
 
+          // Every provider at once: a 5-hour and a weekly battery card each.
           Column {
-            id: usageSection
-            visible: !root.settingsOpen && root.entrySections.length > 0
+            id: overview
+            visible: !root.settingsOpen && root.visibleEntries.length > 0
             width: parent.width
-            spacing: Style.space(8)
+            spacing: Style.space(16)
 
-            PanelSeparator {
-              width: parent.width
-              foreground: root.foreground
+            Repeater {
+              model: root.visibleEntries
+
+              Column {
+                id: providerBlock
+                required property var modelData
+                readonly property var pair: modelData.error ? { pool: "", h5: null, wk: null } : Model.batteryPair(modelData)
+                width: overview.width
+                spacing: Style.space(8)
+
+                Item {
+                  width: parent.width
+                  implicitHeight: Math.max(providerMark.implicitHeight, providerName.implicitHeight)
+
+                  BrandMark {
+                    id: providerMark
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    brand: Model.brandIconFile(providerBlock.modelData)
+                    fallback: Model.providerIcon(providerBlock.modelData)
+                    foreground: providerBlock.modelData.error ? root.urgent : root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Math.round(Style.font.body * 1.35)
+                  }
+
+                  Text {
+                    id: providerName
+                    anchors.left: providerMark.right
+                    anchors.leftMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Model.providerName(providerBlock.modelData)
+                    textFormat: Text.PlainText
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+
+                  Text {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Model.autoTextSafe(providerBlock.modelData.error ? "Unavailable"
+                      : (providerBlock.pair.pool || providerBlock.modelData.plan || "")
+                        + (providerBlock.modelData.stale ? " · cached" : ""))
+                    textFormat: Text.PlainText
+                    color: providerBlock.modelData.error ? root.urgent : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Row {
+                  width: parent.width
+                  spacing: Style.space(10)
+
+                  BatteryCard {
+                    width: (parent.width - parent.spacing) / 2
+                    title: "5-HOUR"
+                    metric: providerBlock.pair.h5
+                  }
+
+                  BatteryCard {
+                    width: (parent.width - parent.spacing) / 2
+                    title: "WEEKLY"
+                    metric: providerBlock.pair.wk
+                  }
+                }
+
+                Text {
+                  visible: providerBlock.modelData.error !== ""
+                  width: parent.width
+                  text: providerBlock.modelData.error
+                  textFormat: Text.PlainText
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+              }
             }
+          }
+
+          // ---------- Models ----------
+          PanelSeparator {
+            visible: modelSection.visible
+            foreground: root.foreground
+          }
+
+          Column {
+            id: modelSection
+            visible: !root.settingsOpen && root.claudeModels.length > 0
+            width: parent.width
+            spacing: Style.spacing.md
 
             PanelSectionHeader {
-              text: "USAGE & BALANCE"
+              width: parent.width
+              text: "TOKENS BY MODEL"
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
 
             Repeater {
-              model: root.entrySections
+              model: root.claudeModels
 
-              Column {
+              ModelRow {
                 required property var modelData
-                width: usageSection.width
-
-                // `visible` alone is not enough: QML evaluates the bindings of
-                // hidden items too, so every row used to be handed to all three
-                // components and the two that did not match read fields the row
-                // does not carry. A "spacer" row has no label or value, which is
-                // what produced the TypeError below on every report.
-                MetricRow {
-                  visible: modelData.type === "metric"
-                  width: parent.width
-                  row: modelData.type === "metric" ? modelData : null
-                }
-
-                DetailRow {
-                  visible: modelData.type === "text"
-                  width: parent.width
-                  row: modelData.type === "text" ? modelData : null
-                }
-
-                BlockRow {
-                  visible: modelData.type === "block"
-                  width: parent.width
-                  row: modelData.type === "block" ? modelData : null
-                }
-
-                Item {
-                  visible: modelData.type === "spacer"
-                  width: 1
-                  height: Style.space(4)
-                }
+                width: modelSection.width
+                row: modelData
+                share: modelData.total / Math.max(1, root.claudeModels[0].total)
               }
             }
           }
@@ -714,6 +819,72 @@ Panel {
     }
   }
 
+  component BatteryCard: Rectangle {
+    id: card
+    property string title: ""
+    property var metric: null
+
+    implicitHeight: cardRow.implicitHeight + Style.space(12) * 2
+    radius: Style.cornerRadius
+    color: root.alpha(root.foreground, 0.05)
+    border.width: 1
+    border.color: root.alpha(root.foreground, 0.14)
+
+    Column {
+      id: cardRow
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(12)
+      anchors.rightMargin: Style.space(12)
+      spacing: Style.space(6)
+
+      Text {
+        text: card.title
+        textFormat: Text.PlainText
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.letterSpacing: 1.2
+      }
+
+      Row {
+        spacing: Style.space(10)
+
+        Battery {
+          anchors.verticalCenter: parent.verticalCenter
+          percent: card.metric ? card.metric.percent : -1
+          color: card.metric ? Model.severityColor(card.metric.severity) : root.dim
+          cells: 10
+          cellWidth: 4
+          cellHeight: 16
+          border: 2
+        }
+
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          text: card.metric ? card.metric.percent + "%" : "—"
+          textFormat: Text.PlainText
+          color: card.metric && card.metric.severity === "critical" ? root.urgent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+        }
+      }
+
+      Text {
+        visible: text !== ""
+        width: parent.width
+        text: Model.batteryReset(card.metric, root.nowMs)
+        textFormat: Text.PlainText
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+    }
+  }
+
   component DetailRow: Item {
     id: detailRow
     property var row: null
@@ -787,6 +958,74 @@ Panel {
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       wrapMode: Text.WordWrap
+    }
+  }
+
+  component ModelRow: Item {
+    id: modelRow
+    property var row: null
+    property real share: 0
+
+    implicitHeight: modelName.implicitHeight + Style.spacing.lg
+
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: root.alpha(root.foreground, 0.05)
+    }
+
+    Rectangle {
+      anchors.left: parent.left
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
+      width: parent.width * root.clamp(modelRow.share, 0, 1)
+      radius: Style.cornerRadius
+      color: root.alpha(root.foreground, 0.14)
+
+      Behavior on width {
+        NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+      }
+    }
+
+    Text {
+      id: modelName
+      textFormat: Text.PlainText
+      text: modelRow.row ? modelRow.row.name : ""
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      elide: Text.ElideRight
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(8)
+      anchors.right: modelTokens.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+    }
+
+    Text {
+      id: modelTokens
+      textFormat: Text.PlainText
+      text: modelRow.row ? root.formatTokenCount(modelRow.row.total) : ""
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      font.bold: true
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+    }
+
+    MouseArea {
+      id: modelHover
+      anchors.fill: parent
+      hoverEnabled: true
+      acceptedButtons: Qt.NoButton
+    }
+
+    PanelToolTip {
+      visible: modelHover.containsMouse
+      text: root.modelTooltip(modelRow.row)
+      fontFamily: root.fontFamily
     }
   }
 }

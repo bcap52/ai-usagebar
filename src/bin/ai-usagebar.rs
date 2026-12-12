@@ -73,8 +73,8 @@ fn main() {
     // not go through the always-exit-0 Waybar contract. A script piping this
     // deserves a real exit code when the document cannot be produced;
     // per-entry fetch/auth failures stay inside the document.
-    if let Some(Command::Usage { json }) = &cli.command {
-        std::process::exit(rt.block_on(ai_usagebar::report::run(*json)));
+    if let Some(Command::Usage { json, force }) = &cli.command {
+        std::process::exit(rt.block_on(ai_usagebar::report::run_with_force(*json, *force)));
     }
     let code = rt.block_on(run(cli));
     std::process::exit(code);

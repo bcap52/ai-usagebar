@@ -470,7 +470,17 @@ impl App {
 
 /// Fetch and render one tab — returns a `TabState`.
 pub async fn refresh_one(client: &Client, config: &Config, tab: &TabId) -> TabState {
-    match build_outcome(client, config, tab).await {
+    refresh_one_with_ttl(client, config, tab, None).await
+}
+
+/// Like [`refresh_one`], with an optional cache TTL override (e.g. `Some(Duration::ZERO)` for `--force`).
+pub async fn refresh_one_with_ttl(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    ttl_override: Option<Duration>,
+) -> TabState {
+    match build_outcome(client, config, tab, ttl_override).await {
         Ok(outcome) => {
             // Resolve the cache age (a duration from "now" at fetch time) into an
             // absolute instant ONCE. Without this, sections_for would recompute
@@ -496,7 +506,13 @@ pub async fn refresh_one(client: &Client, config: &Config, tab: &TabId) -> TabSt
     }
 }
 
-async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<VendorOutcome> {
+async fn build_outcome(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    ttl_override: Option<Duration>,
+) -> Result<VendorOutcome> {
+    let ttl = ttl_override.unwrap_or(DEFAULT_TTL);
     let vendor = match &tab.source {
         TabSource::Builtin(vendor) => *vendor,
         TabSource::Custom { id, .. } => {
@@ -507,9 +523,9 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             })?;
             let api_key = spec.resolve_api_key()?;
             let cache = crate::cache::Cache::for_vendor_account("custom", id)?;
+            let custom_ttl = ttl_override.unwrap_or_else(|| spec.cache_ttl());
             let outcome =
-                crate::custom::fetch_snapshot(client, spec, &api_key, &cache, spec.cache_ttl())
-                    .await?;
+                crate::custom::fetch_snapshot(client, spec, &api_key, &cache, custom_ttl).await?;
             return Ok(outcome.into());
         }
     };
@@ -541,7 +557,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &creds_target,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.map(crate::usage::VendorSnapshot::Anthropic))
@@ -559,7 +575,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
                 config.anthropic_api.monthly_limit,
             )
             .await?;
@@ -577,7 +593,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &api_key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -595,7 +611,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &api_key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
                 config.zai.plan_tier.as_deref(),
             )
             .await?;
@@ -610,7 +626,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             let creds_path = config.openai.resolve_auth_path(label)?;
             let endpoints = crate::openai::fetch::Endpoints::default();
             let outcome =
-                crate::openai::fetch_snapshot(client, &creds_path, &cache, &endpoints, DEFAULT_TTL)
+                crate::openai::fetch_snapshot(client, &creds_path, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
@@ -619,7 +635,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             let cache = crate::cache::Cache::for_vendor("copilot")?;
             let endpoints = crate::copilot::fetch::Endpoints::default();
             let outcome =
-                crate::copilot::fetch_snapshot(client, &token, &cache, &endpoints, DEFAULT_TTL)
+                crate::copilot::fetch_snapshot(client, &token, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
@@ -632,7 +648,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             let cache = crate::cache::Cache::for_vendor("deepseek")?;
             let endpoints = crate::deepseek::fetch::Endpoints::default();
             let outcome =
-                crate::deepseek::fetch_snapshot(client, &api_key, &cache, &endpoints, DEFAULT_TTL)
+                crate::deepseek::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
@@ -644,7 +660,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &auth,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -662,7 +678,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &api_key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
                 config.kilo.organization_id.as_deref(),
             )
             .await?;
@@ -677,7 +693,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             let cache = crate::cache::Cache::for_vendor("novita")?;
             let endpoints = crate::novita::fetch::Endpoints::default();
             let outcome =
-                crate::novita::fetch_snapshot(client, &api_key, &cache, &endpoints, DEFAULT_TTL)
+                crate::novita::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
@@ -695,7 +711,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &api_key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
                 currency,
             )
             .await?;
@@ -714,7 +730,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
                 config.grok.team_id.as_deref(),
             )
             .await?;
@@ -730,7 +746,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &config.supergrok.grok_binary,
                 &scope_paths,
                 &cache,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -744,7 +760,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 config.antigravity.oauth_client_secret.as_deref(),
             );
             let outcome =
-                crate::antigravity::fetch_snapshot(client, &cache, DEFAULT_TTL, oauth.as_ref())
+                crate::antigravity::fetch_snapshot(client, &cache, ttl, oauth.as_ref())
                     .await?;
             Ok(outcome.into())
         }
@@ -759,7 +775,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &creds,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -773,7 +789,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             let cache = crate::cache::Cache::for_vendor("minimax")?;
             let endpoints = crate::minimax::fetch::Endpoints::for_region(&config.minimax.region);
             let outcome =
-                crate::minimax::fetch_snapshot(client, &api_key, &cache, &endpoints, DEFAULT_TTL)
+                crate::minimax::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
@@ -798,7 +814,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &agent_auth_path,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -812,7 +828,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 .map(Ok)
                 .unwrap_or_else(crate::kiro::db::default_db_path)?;
             let outcome =
-                crate::kiro::fetch_snapshot(client, &db_path, &cache, DEFAULT_TTL).await?;
+                crate::kiro::fetch_snapshot(client, &db_path, &cache, ttl).await?;
             Ok(outcome.into())
         }
         VendorId::NousResearch => {
@@ -843,7 +859,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &api_key,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -858,7 +874,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &credential.token,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -877,7 +893,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &config.ollama.plan,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())

@@ -158,6 +158,9 @@ pub enum Command {
         /// Machine-readable output.
         #[arg(long)]
         json: bool,
+        /// Bypass the cache TTL and fetch fresh data from each provider.
+        #[arg(long)]
+        force: bool,
     },
 
     /// Turn on vendors whose credentials already exist on this machine
@@ -520,7 +523,21 @@ mod tests {
     #[test]
     fn usage_subcommand_parses_machine_readable_mode() {
         let cli = Cli::parse_from(["ai-usagebar", "usage", "--json"]);
-        assert!(matches!(cli.command, Some(Command::Usage { json: true })));
+        assert!(matches!(
+            cli.command,
+            Some(Command::Usage {
+                json: true,
+                force: false
+            })
+        ));
+        let forced = Cli::parse_from(["ai-usagebar", "usage", "--json", "--force"]);
+        assert!(matches!(
+            forced.command,
+            Some(Command::Usage {
+                json: true,
+                force: true
+            })
+        ));
     }
 
     #[test]

@@ -39,18 +39,21 @@ function normalizeSection(raw) {
   var type = String(raw.type || "")
   if (type === "spacer") return { type: "spacer" }
   if (type === "metric") {
-    var percent = finitePercent(raw.percent)
-    if (percent === null) return null
+    var rawPct = finitePercent(raw.percent)
+    if (rawPct === null) return null
+    var percent = 100 - rawPct
     var severity = String(raw.severity || "")
     if (["low", "mid", "high", "critical"].indexOf(severity) < 0)
-      severity = percent >= 90 ? "critical" : percent >= 75 ? "high" : percent >= 50 ? "mid" : "low"
+      severity = percent <= 10 ? "critical" : percent <= 25 ? "high" : percent <= 50 ? "mid" : "low"
     var windowSecs = Math.floor(Number(raw.window_secs))
     if (!isFinite(windowSecs) || windowSecs <= 0) windowSecs = null
+    var val = cleanText(raw.value, 240)
+    if (/^\d+%$/.test(val)) val = percent + "%"
     return {
       type: "metric",
       label: cleanText(raw.label, 160),
       percent: percent,
-      value: cleanText(raw.value, 240),
+      value: val,
       detail: cleanText(raw.detail, 1000),
       severity: severity,
       reset_at: cleanText(raw.reset_at, 80),
@@ -251,18 +254,22 @@ function barStrip(entries, alarming, vertical, showValue, showProvider, loading,
   if (vertical) return alarming ? "󰅙" : "󰚩"
   if (loading && list.length === 0) return "󰚩  …"
   if (list.length === 0) return alarming ? "󰅙" : "󰚩"
+  var readyList = list.filter(function(entry) { return entry.status === "ready" || !entry.error })
+  var activeList = readyList.length > 0 ? readyList : [list[0]]
   var chips = []
-  for (var i = 0; i < list.length; i++) {
-    var chip = barChip(list[i], showValue, showProvider, barWindow)
+  for (var i = 0; i < activeList.length; i++) {
+    var chip = barChip(activeList[i], showValue, showProvider, barWindow)
     if (chip !== "") chips.push(chip)
   }
   return chips.length === 0 ? "󰚩" : chips.join("  ")
 }
 
-function anyAlarming(entries) {
+function anyAlarming(entries, barWindow) {
   var list = Array.isArray(entries) ? entries : []
-  for (var i = 0; i < list.length; i++) {
-    if (isAlarming(list[i])) return true
+  var readyList = list.filter(function(entry) { return entry.status === "ready" || !entry.error })
+  var candidates = readyList.length > 0 ? readyList : list
+  for (var i = 0; i < candidates.length; i++) {
+    if (isAlarming(candidates[i], barWindow)) return true
   }
   return false
 }
@@ -328,33 +335,38 @@ function brandFileFor(provider) {
 function barChips(entries, selected, showAll, showValue, showProvider, loading, alarming, vertical, barWindow) {
   var list = Array.isArray(entries) ? entries : []
   if (vertical) {
-    return [{ brand: "", icon: alarming ? "󰅙" : "󰚩", label: "", alarming: alarming === true }]
+    return [{ id: "", brand: "", icon: alarming ? "󰅙" : "󰚩", label: "", alarming: alarming === true }]
   }
   if (loading && list.length === 0) {
-    return [{ brand: "", icon: "󰚩", label: "…", alarming: false }]
+    return [{ id: "", brand: "", icon: "󰚩", label: "…", alarming: false }]
   }
   if (list.length === 0) {
-    return [{ brand: "", icon: alarming ? "󰅙" : "󰚩", label: "", alarming: alarming === true }]
+    return [{ id: "", brand: "", icon: alarming ? "󰅙" : "󰚩", label: "", alarming: alarming === true }]
   }
+  // Every provider stays visible; a broken one shows "!" next to the working ones.
   var shown = showAll ? list : list.filter(function(entry) { return selected && entry.id === selected.id })
   if (shown.length === 0) shown = [list[0]]
   var chips = []
   for (var i = 0; i < shown.length; i++) {
     var entry = shown[i]
+    var pair = entry.error ? { h5: null, wk: null } : batteryPair(entry)
+    var hasBattery = showValue && (pair.h5 !== null || pair.wk !== null)
     var label = ""
     if (showProvider) label = providerShort(entry)
-    if (showValue) {
+    if (showValue && !hasBattery) {
       var summary = entry.error ? "!" : autoTextSafe(headline(entry, barWindow).text).trim()
       label = label === "" ? summary : (summary === "" ? label : label + " " + summary)
     }
     var brand = brandIconFile(entry)
     chips.push({
+      id: entry.id,
       brand: brand,
       icon: brand !== "" ? providerIcon(entry) : providerShort(entry),
       label: label,
-      // Alert state always follows the highest-percent window, never the
-      // pinned one: barWindow changes only the displayed value.
-      alarming: isAlarming(entry)
+      h5: hasBattery && pair.h5 ? { percent: pair.h5.percent, color: severityColor(pair.h5.severity) } : null,
+      wk: hasBattery && pair.wk ? { percent: pair.wk.percent, color: severityColor(pair.wk.severity) } : null,
+      // Alert state reflects the monitored bar window
+      alarming: isAlarming(entry, barWindow)
     })
   }
   return chips
@@ -429,16 +441,23 @@ function selectMetric(entry, barWindow) {
   }
   if (metrics.length === 0) return null
   var want = normalizeBarWindow(barWindow)
-  if (want === "auto") return maxPercent(metrics)
   var candidates = []
-  for (var j = 0; j < metrics.length; j++) {
-    if (metricMatchesWindow(metrics[j], want)) candidates.push(metrics[j])
+  if (want !== "auto") {
+    for (var j = 0; j < metrics.length; j++) {
+      if (metricMatchesWindow(metrics[j], want)) candidates.push(metrics[j])
+    }
   }
-  // A pinned window that a vendor does not offer (a balance-only provider,
-  // a weekly-only response, no monthly pool) falls back to the historical
-  // highest-percent value rather than blanking the bar.
-  if (candidates.length === 0) return maxPercent(metrics)
-  return maxPercent(candidates)
+  var list = candidates.length > 0 ? candidates : metrics
+  // When primary models exist, ignore auxiliary model limits (like Argon) for headline / auto-selection
+  var primary = list.filter(function(m) { return !/argon/i.test(m.label) })
+  var pool = primary.length > 0 ? primary : list
+  // For remaining percentage, the most constrained / critical limit is the lowest remaining percentage
+  var best = null
+  for (var k = 0; k < pool.length; k++) {
+    var m = pool[k]
+    if (!best || m.percent < best.percent) best = m
+  }
+  return best
 }
 
 function headline(entry, barWindow) {
@@ -463,9 +482,9 @@ function headline(entry, barWindow) {
   return { text: entry.status === "error" ? "Error" : "Ready", percent: null, severity: "low", label: "" }
 }
 
-function isAlarming(entry) {
+function isAlarming(entry, barWindow) {
   if (!entry) return false
-  var summary = headline(entry)
+  var summary = headline(entry, barWindow)
   return entry.status === "error" || entry.stale === true || summary.severity === "critical"
 }
 
@@ -668,4 +687,38 @@ function parseSettingsApplyResult(raw) {
   } catch (error) {
     return false
   }
+}
+
+// Battery layout (local customization). Metric percent here is already
+// "% left" (normalizeSection inverts it), so a battery fills with what remains.
+var SEVERITY_COLORS = { low: "#7fd6a4", mid: "#f2c46d", high: "#ff9a5c", critical: "#ff4d6d" }
+
+function severityColor(severity) {
+  return SEVERITY_COLORS[severity] || SEVERITY_COLORS.low
+}
+
+// One 5-hour and one weekly metric per entry. Antigravity reports several
+// pools (rows labelled by pool): prefer Gemini, else whatever pool arrived.
+function batteryPair(entry) {
+  // A Repeater's modelData hands sections over as a QML sequence, not an Array.
+  var sections = entry && entry.sections ? Array.prototype.slice.call(entry.sections) : []
+  var metrics = sections.filter(function(s) { return s && s.type === "metric" })
+  var gemini = metrics.filter(function(m) { return /gemini/i.test(m.label) })
+  var pool = gemini.length > 0 ? gemini : metrics
+  var h5 = null, wk = null
+  for (var i = 0; i < pool.length; i++) {
+    if (!h5 && metricMatchesWindow(pool[i], "session")) h5 = pool[i]
+    else if (!wk && metricMatchesWindow(pool[i], "weekly")) wk = pool[i]
+  }
+  var first = h5 || wk
+  // Window-named rows ("Session (5h)") are not a pool name worth showing.
+  var name = first && !/(5\s*h|session|week|7\s*d)/i.test(first.label) ? first.label : ""
+  return { pool: name, h5: h5, wk: wk }
+}
+
+function batteryReset(metric, nowMs) {
+  if (!metric) return ""
+  if (!metric.reset_at) return "Not started"
+  // Countdown only ("Resets in 1h 18m"); the clock suffix doesn't fit a half-width card.
+  return formatReset(metric.reset_at, nowMs).split(" · ")[0]
 }
