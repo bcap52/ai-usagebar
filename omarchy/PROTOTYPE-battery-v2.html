@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- PROTOTYPE, throwaway: battery design v2. Bar = 5h + weekly battery per provider; click opens a B-style panel with batteries. -->
+<html><head><meta charset="utf-8"><title>PROTOTYPE · ai-usagebar battery v2</title>
+<style>
+  :root{--bg:#0c1830;--pn:#0f1d3a;--ln:#24345a;--tx:#e6e9f2;--mu:#8a93ad;
+    --low:#7fd6a4;--mid:#f2c46d;--high:#ff9a5c;--crit:#ff4d6d;--mono:ui-monospace,"JetBrainsMono Nerd Font",monospace}
+  body{margin:0;font-family:var(--font-sans,system-ui)}
+  .ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;font-size:13px}
+  .ctl b{color:var(--muted-foreground,#888);font-weight:500;margin-right:2px}
+  .ctl button{font:inherit;font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--border,#444);background:transparent;color:var(--foreground,#ddd);cursor:pointer}
+  .ctl button.on{background:var(--primary,#ff5a5f);color:var(--primary-foreground,#fff);border-color:transparent}
+  .stage{background:#08101f;border-radius:var(--radius,10px);padding:16px;font-family:var(--mono);color:var(--tx)}
+  .bar{display:flex;align-items:center;justify-content:flex-end;gap:22px;background:var(--bg);height:34px;padding:0 14px;border-radius:6px;font-size:14px}
+  .bar .ic{opacity:.85}
+  .chips{display:flex;gap:18px;align-items:center;padding:3px 8px;border-radius:6px;cursor:pointer}
+  .chips:hover,.chips.open{background:#ffffff12}
+  .chip{display:flex;align-items:center;gap:6px;white-space:nowrap}
+  .wk{opacity:.7;font-size:12px}
+  .mark{font-weight:700;font-size:15px;width:16px;text-align:center}
+  .mark.claude{color:#e8a17a}.mark.agy{color:#ff5a5f}
+  .cells{display:inline-flex;gap:1.5px;padding:2px;border:1.5px solid currentColor;border-radius:3px;position:relative;margin-right:3px}
+  .cells::after{content:"";position:absolute;right:-4px;top:50%;width:2px;height:45%;transform:translateY(-50%);background:currentColor;border-radius:0 1px 1px 0}
+  .cells s{background:currentColor;opacity:.18;text-decoration:none;border-radius:1px}.cells s.f{opacity:1}
+  .panelwrap{display:flex;justify-content:flex-end;margin-top:6px}
+  .panel{width:500px;max-width:100%;border:1.5px solid transparent;border-radius:12px;padding:16px;
+    background-image:linear-gradient(var(--pn),var(--pn)),linear-gradient(135deg,#ff5a5f,#f59e0b);background-origin:border-box;background-clip:padding-box,border-box}
+  .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .h{font-weight:700;font-size:15px}
+  .small{font-size:11px;color:var(--mu)}
+  .sub{color:var(--mu);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .card{background:#ffffff08;border:1px solid var(--ln);border-radius:10px;padding:12px;display:flex;gap:12px;align-items:center}
+  .big{font-size:20px;font-weight:700;margin-top:2px}
+  .err{color:var(--crit);font-size:12px;margin:6px 0 0}
+  .dead{color:#4a5675}
+  .state{margin-top:10px;font-family:var(--font-mono,monospace);font-size:11px;color:var(--muted-foreground,#888);white-space:pre-wrap}
+</style></head><body>
+<div class="ctl" id="ctlS"><b>Scenario</b></div>
+<div class="ctl" id="ctlM"><b>Number</b></div>
+<div class="stage">
+  <div class="bar"><span class="ic">‹ ··· ›</span><span class="ic">🖥</span><span class="ic">🔔</span><div class="chips" id="chips" title="click to open/close"></div><span class="ic">ᛒ</span><span class="ic">📶</span><span class="ic">🔊</span><span class="ic">▮</span></div>
+  <div class="panelwrap"><div class="panel" id="panel"></div></div>
+</div>
+<div class="state" id="state"></div>
+<script>
+// Claude numbers are real (2026-12-12). Antigravity shows only Gemini; your account returned no Gemini numbers today, so those are sample values.
+const SCEN={
+  live:{label:"Live now",p:[
+    {id:"claude",name:"Claude",mark:"✳",plan:"Claude Pro",h5:{used:64,elapsed:67,reset:"1h 36m"},wk:{used:13,elapsed:16,reset:"5d 21h"}},
+    {id:"agy",name:"Antigravity",mark:"Λ",plan:"Gemini (sample)",h5:{used:22,elapsed:40,reset:"3h 0m"},wk:{used:8,elapsed:30,reset:"4d 21h"}}]},
+  heavy:{label:"Heavy day",p:[
+    {id:"claude",name:"Claude",mark:"✳",plan:"Claude Pro",h5:{used:91,elapsed:55,reset:"2h 15m"},wk:{used:72,elapsed:60,reset:"2d 19h"}},
+    {id:"agy",name:"Antigravity",mark:"Λ",plan:"Gemini",h5:{used:78,elapsed:30,reset:"3h 30m"},wk:{used:41,elapsed:45,reset:"3d 20h"}}]},
+  err:{label:"Antigravity signed out",p:[
+    {id:"claude",name:"Claude",mark:"✳",plan:"Claude Pro",h5:{used:64,elapsed:67,reset:"1h 36m"},wk:{used:13,elapsed:16,reset:"5d 21h"}},
+    {id:"agy",name:"Antigravity",mark:"Λ",plan:"Gemini",error:"Session expired — open Antigravity to sign in"}]}
+};
+let st={s:"live",m:"left",open:true};
+const sev=u=>u>=90?"crit":u>=75?"high":u>=50?"mid":"low";
+const col=u=>`var(--${sev(u)})`;
+const num=l=>st.m==="left"?100-l.used:l.used;
+const word=()=>st.m==="left"?"left":"used";
+// battery: cells filled = % left, so it drains like a phone battery
+function batt(l,n,w,h,dead){const f=l?Math.round((100-l.used)/(100/n)):0;
+  return `<span class="cells ${dead?"dead":""}" style="${dead?"":`color:${col(l.used)}`}">${Array.from({length:n},(_,i)=>`<s class="${i<f?"f":""}" style="width:${w}px;height:${h}px"></s>`).join("")}</span>`}
+const pace=l=>{const d=l.used-l.elapsed;return d>0?`${d} pts ahead of pace`:`${-d} pts under pace`};
+function chip(p){
+  if(p.error)return `<span class="mark ${p.id}">${p.mark}</span>${batt(null,8,3,9,true)}<span style="color:var(--crit)">!</span>`;
+  return `<span class="mark ${p.id}">${p.mark}</span>${batt(p.h5,8,3,9)}<span>${num(p.h5)}%</span><span class="wk" style="display:flex;align-items:center;gap:4px;margin-left:4px">${batt(p.wk,5,2,6)}${num(p.wk)}%</span>`}
+function card(p,key,title){const l=p[key];
+  if(p.error)return `<div class="card">${batt(null,10,6,22,true)}<div><div class="sub">${title}</div><div class="big dead">—</div></div></div>`;
+  return `<div class="card">${batt(l,10,6,22)}<div><div class="sub">${title}</div><div class="big">${num(l)}% <span class="small">${word()}</span></div><div class="small">resets ${l.reset}</div><div class="small">${pace(l)}</div></div></div>`}
+function panel(ps){return ps.map((p,i)=>`<div class="row" style="margin:${i?16:0}px 0 8px"><span class="h"><span class="mark ${p.id}">${p.mark}</span> ${p.name}</span><span class="small">${p.plan}</span></div>
+  <div class="cols">${card(p,"h5","5-hour")}${card(p,"wk","Weekly")}</div>${p.error?`<p class="err">${p.error}</p>`:""}`).join("")}
+function btns(id,opts,key){const el=document.getElementById(id);el.querySelectorAll("button").forEach(b=>b.remove());
+  for(const[k,lab]of opts){const b=document.createElement("button");b.textContent=lab;b.className=st[key]===k?"on":"";b.onclick=()=>{st[key]=k;draw()};el.appendChild(b)}}
+function draw(){const ps=SCEN[st.s].p;
+  btns("ctlS",Object.entries(SCEN).map(([k,s])=>[k,s.label]),"s");
+  btns("ctlM",[["left","% left"],["used","% used"]],"m");
+  const c=document.getElementById("chips");c.innerHTML=ps.map(p=>`<span class="chip">${chip(p)}</span>`).join("");c.className="chips"+(st.open?" open":"");
+  const pn=document.getElementById("panel");pn.style.display=st.open?"":"none";pn.innerHTML=panel(ps);
+  document.getElementById("state").textContent="state: "+JSON.stringify({scenario:st.s,number:st.m,panelOpen:st.open,bar:ps.map(p=>p.error?`${p.name}: error`:`${p.name} 5h ${num(p.h5)}% / wk ${num(p.wk)}% ${word()}`)});
+}
+document.getElementById("chips").onclick=()=>{st.open=!st.open;draw()};
+draw();
+</script></body></html>

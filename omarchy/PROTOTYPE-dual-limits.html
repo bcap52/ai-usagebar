@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<!-- PROTOTYPE, throwaway: four ways to show Claude + Antigravity limits in the Omarchy bar and panel. Switch with ?v=a|b|c|d -->
+<html><head><meta charset="utf-8"><title>PROTOTYPE · ai-usagebar dual limits</title>
+<style>
+  :root{--bg:#0c1830;--pn:#0f1d3a;--ln:#24345a;--tx:#e6e9f2;--mu:#8a93ad;--ac:#ff5a5f;
+    --low:#7fd6a4;--mid:#f2c46d;--high:#ff9a5c;--crit:#ff4d6d;--mono:ui-monospace,"JetBrainsMono Nerd Font",monospace}
+  body{margin:0;font-family:var(--font-sans,system-ui)}
+  .ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;font-size:13px}
+  .ctl b{color:var(--muted-foreground,#888);font-weight:500;margin-right:2px}
+  .ctl button{font:inherit;font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--border,#444);background:transparent;color:var(--foreground,#ddd);cursor:pointer}
+  .ctl button.on{background:var(--primary,#ff5a5f);color:var(--primary-foreground,#fff);border-color:transparent}
+  .stage{background:#08101f;border-radius:var(--radius,10px);padding:16px;font-family:var(--mono);color:var(--tx)}
+  .bar{display:flex;align-items:center;justify-content:flex-end;gap:22px;background:var(--bg);height:34px;padding:0 14px;border-radius:6px;font-size:14px;color:var(--tx)}
+  .bar .ic{opacity:.85}
+  .chips{display:flex;gap:14px;align-items:center;padding:2px 8px;border-radius:6px;cursor:pointer}
+  .chips:hover{background:#ffffff10}
+  .chip{display:flex;align-items:center;gap:6px;white-space:nowrap}
+  .mark{font-weight:700;font-size:15px;width:16px;text-align:center}
+  .mark.claude{color:#e8a17a}.mark.agy{color:#ff5a5f}
+  .panelwrap{display:flex;justify-content:flex-end;margin-top:6px}
+  .panel{width:520px;max-width:100%;background:var(--pn);border:1.5px solid transparent;border-radius:12px;padding:16px;
+    background-image:linear-gradient(var(--pn),var(--pn)),linear-gradient(135deg,#ff5a5f,#f59e0b);background-origin:border-box;background-clip:padding-box,border-box}
+  .h{font-weight:700;font-size:15px}.sub{color:var(--mu);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+  .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .meter{position:relative;height:8px;background:#ffffff14;border-radius:4px;overflow:hidden}
+  .meter i{position:absolute;inset:0 auto 0 0;border-radius:4px}
+  .tick{position:absolute;top:-3px;bottom:-3px;width:2px;background:#fff;opacity:.7}
+  .mwrap{position:relative}
+  .small{font-size:11px;color:var(--mu)}
+  .err{color:var(--crit);font-size:12px}
+  .card{background:#ffffff08;border:1px solid var(--ln);border-radius:10px;padding:12px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  td,th{padding:7px 6px;border-bottom:1px solid var(--ln);text-align:left;vertical-align:middle}
+  th{color:var(--mu);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.08em}
+  .cells{display:inline-flex;gap:1.5px;padding:2px;border:1.5px solid currentColor;border-radius:3px;height:9px;align-items:stretch}
+  .cells s{width:3px;background:currentColor;opacity:.18;text-decoration:none}.cells s.f{opacity:1}
+  .state{margin-top:10px;font-family:var(--font-mono,monospace);font-size:11px;color:var(--muted-foreground,#888);white-space:pre-wrap}
+  .pitch{font-size:13px;margin:0 0 10px;color:var(--foreground,#ddd)}
+  .tl{position:relative;height:26px;border-left:1px solid var(--ln);border-right:1px solid var(--ln);margin:4px 0}
+  .tl .now{position:absolute;top:0;bottom:0;width:2px;background:#fff}
+  .tl .seg{position:absolute;top:8px;height:10px;border-radius:5px}
+</style></head><body>
+<div class="ctl" id="ctlV"><b>Design</b></div>
+<div class="ctl" id="ctlS"><b>Scenario</b></div>
+<div class="ctl" id="ctlM"><b>Number</b></div>
+<p class="pitch" id="pitch"></p>
+<div class="stage">
+  <div class="bar"><span class="ic">‹ ··· ›</span><span class="ic">🖥</span><span class="ic">🔔</span><div class="chips" id="chips" title="click to open/close"></div><span class="ic">ᛒ</span><span class="ic">📶</span><span class="ic">🔊</span><span class="ic">▮</span></div>
+  <div class="panelwrap"><div class="panel" id="panel"></div></div>
+</div>
+<div class="state" id="state"></div>
+<script>
+// Real numbers fetched 2026-12-12 14:54Z; Gemini pool is a sample (your account returned none today).
+const SCEN={
+  live:{label:"Live now",p:[
+    {id:"claude",name:"Claude",mark:"✳",plan:"Claude Pro",limits:[
+      {pool:"Claude",win:"5h",used:64,elapsed:67,reset:"1h 36m"},
+      {pool:"Claude",win:"7d",used:13,elapsed:16,reset:"5d 21h"}]},
+    {id:"agy",name:"Antigravity",mark:"Λ",plan:"Antigravity",limits:[
+      {pool:"Claude & GPT",win:"5h",used:0,elapsed:null,reset:"not started"},
+      {pool:"Claude & GPT",win:"7d",used:5,elapsed:10,reset:"6d 7h"},
+      {pool:"Gemini",win:"5h",used:22,elapsed:40,reset:"3h 0m",sample:true},
+      {pool:"Gemini",win:"7d",used:8,elapsed:30,reset:"4d 21h",sample:true}]}]},
+  heavy:{label:"Heavy day",p:[
+    {id:"claude",name:"Claude",mark:"✳",plan:"Claude Pro",limits:[
+      {pool:"Claude",win:"5h",used:91,elapsed:55,reset:"2h 15m"},
+      {pool:"Claude",win:"7d",used:72,elapsed:60,reset:"2d 19h"}]},
+    {id:"agy",name:"Antigravity",mark:"Λ",plan:"Antigravity",limits:[
+      {pool:"Claude & GPT",win:"5h",used:78,elapsed:30,reset:"3h 30m"},
+      {pool:"Claude & GPT",win:"7d",used:41,elapsed:45,reset:"3d 20h"},
+      {pool:"Gemini",win:"5h",used:30,elapsed:30,reset:"3h 30m"},
+      {pool:"Gemini",win:"7d",used:12,elapsed:45,reset:"3d 20h"}]}]},
+  err:{label:"Antigravity signed out",p:[
+    {id:"claude",name:"Claude",mark:"✳",plan:"Claude Pro",limits:[
+      {pool:"Claude",win:"5h",used:64,elapsed:67,reset:"1h 36m"},
+      {pool:"Claude",win:"7d",used:13,elapsed:16,reset:"5d 21h"}]},
+    {id:"agy",name:"Antigravity",mark:"Λ",plan:"Antigravity",error:"Session expired — open Antigravity to sign in",limits:[]}]}
+};
+const PITCH={
+  a:"A · Twin meters — each provider gets a two-line mini meter in the bar (thick = 5h, thin = weekly). Panel puts both providers side by side, no tabs. White tick = how far through the window you are, so a bar past its tick is burning too fast.",
+  b:"B · Rings — one ring per provider in the bar: outer ring 5h, inner ring weekly. Panel is a grid of ring cards, one per pool. Most glanceable, least precise.",
+  c:"C · Ledger — the bar stays plain text with a hairline meter underneath. Panel is one table: rows are pools (Claude, Agy Claude & GPT, Agy Gemini), columns are 5h and weekly. Everything at once, compare straight down a column.",
+  d:"D · Runs out first — bar shows a battery per provider for its 5h pool. Panel sorts every limit by how tight it is and draws each window as a timeline, so the one about to block you is on top."
+};
+let st={v:new URLSearchParams(location.search).get("v")||"a",s:"live",m:"left",open:true};
+const sev=u=>u>=90?"crit":u>=75?"high":u>=50?"mid":"low";
+const col=u=>`var(--${sev(u)})`;
+const num=l=>st.m==="left"?100-l.used:l.used;
+const fill=l=>num(l); // meter length follows the shown number
+const fmt=l=>num(l)+"%";
+const prov=()=>SCEN[st.s].p;
+const five=p=>p.limits.filter(l=>l.win==="5h");
+// headline pool for the bar: tightest 5h window
+const head=p=>five(p).slice().sort((a,b)=>b.used-a.used)[0];
+const meter=(l,h=8)=>`<div class="mwrap"><div class="meter" style="height:${h}px"><i style="width:${fill(l)}%;background:${col(l.used)}"></i></div>${l.elapsed==null?"":`<div class="tick" style="left:${st.m==="left"?100-l.elapsed:l.elapsed}%"></div>`}</div>`;
+const pools=p=>[...new Set(p.limits.map(l=>l.pool))];
+const get=(p,pool,win)=>p.limits.find(l=>l.pool===pool&&l.win===win);
+const tag=l=>l.sample?` <span class="small">(sample)</span>`:"";
+const word=()=>st.m==="left"?"left":"used";
+
+const V={
+ a:{bar:p=>{if(p.error)return `<span class="mark ${p.id}">${p.mark}</span><span style="color:var(--crit)">!</span>`;
+    const h=head(p),w=get(p,h.pool,"7d");
+    return `<span class="mark ${p.id}">${p.mark}</span><span style="display:grid;gap:2px;width:34px"><span class="meter" style="height:5px"><i style="width:${fill(h)}%;background:${col(h.used)}"></i></span>${w?`<span class="meter" style="height:2px"><i style="width:${fill(w)}%;background:${col(w.used)}"></i></span>`:""}</span><span style="color:${h.used>=90?"var(--crit)":"inherit"}">${fmt(h)}</span>`},
+  panel:ps=>`<div class="cols">${ps.map(p=>`<div class="card"><div class="row"><span class="h"><span class="mark ${p.id}">${p.mark}</span> ${p.name}</span><span class="small">${p.plan}</span></div>
+    ${p.error?`<p class="err">${p.error}</p>`:pools(p).map(pool=>`<div style="margin-top:12px"><div class="sub">${pool}</div>${["5h","7d"].map(win=>{const l=get(p,pool,win);return l?`<div style="margin-top:6px"><div class="row"><span>${win==="5h"?"5-hour":"Weekly"}${tag(l)}</span><span>${fmt(l)} <span class="small">${word()}</span></span></div>${meter(l)}<div class="small" style="margin-top:3px">resets ${l.reset}</div></div>`:""}).join("")}</div>`).join("")}</div>`).join("")}</div>`},
+ b:{bar:p=>{if(p.error)return `<span class="mark ${p.id}">${p.mark}</span><span style="color:var(--crit)">!</span>`;
+    const h=head(p),w=get(p,h.pool,"7d");return `<span class="mark ${p.id}">${p.mark}</span>${ring(h,w,18)}<span>${fmt(h)}</span>`},
+  panel:ps=>ps.map(p=>`<div class="row" style="margin:${p===ps[0]?0:14}px 0 8px"><span class="h"><span class="mark ${p.id}">${p.mark}</span> ${p.name}</span><span class="small">outer 5h · inner weekly</span></div>
+    ${p.error?`<p class="err">${p.error}</p>`:`<div class="cols">${pools(p).map(pool=>{const a=get(p,pool,"5h"),b=get(p,pool,"7d");return `<div class="card" style="display:flex;gap:12px;align-items:center">${ring(a,b,64)}<div><div class="sub">${pool}</div><div style="margin-top:4px">5h ${a?fmt(a):"–"} · wk ${b?fmt(b):"–"}${tag(a||b)}</div><div class="small">5h resets ${a?a.reset:"–"}</div></div></div>`}).join("")}</div>`}`).join("")},
+ c:{bar:p=>{if(p.error)return `<span class="mark ${p.id}">${p.mark}</span><span style="color:var(--crit)">!</span>`;
+    const h=head(p);return `<span style="display:grid;gap:2px"><span><span class="mark ${p.id}">${p.mark}</span> ${fmt(h)}</span><span class="meter" style="height:2px"><i style="width:${fill(h)}%;background:${col(h.used)}"></i></span></span>`},
+  panel:ps=>`<div class="row" style="margin-bottom:8px"><span class="h">AI usage</span><span class="small">% ${word()} · white tick = time elapsed</span></div><table><tr><th>Pool</th><th style="width:34%">5-hour</th><th style="width:34%">Weekly</th></tr>
+    ${ps.map(p=>p.error?`<tr><td><span class="mark ${p.id}">${p.mark}</span> ${p.name}</td><td colspan="2" class="err">${p.error}</td></tr>`:pools(p).map(pool=>`<tr><td><span class="mark ${p.id}">${p.mark}</span> ${p.id==="claude"?"Claude":"Agy · "+pool}${tag(get(p,pool,"5h")||{})}</td>${["5h","7d"].map(win=>{const l=get(p,pool,win);return `<td>${l?`<div class="row"><span>${fmt(l)}</span><span class="small">${l.reset}</span></div>${meter(l,6)}`:"–"}</td>`}).join("")}</tr>`).join("")).join("")}</table>`},
+ d:{bar:p=>{if(p.error)return `<span class="mark ${p.id}">${p.mark}</span><span style="color:var(--crit)">!</span>`;
+    const h=head(p),n=Math.round((100-h.used)/10);return `<span class="mark ${p.id}">${p.mark}</span><span class="cells" style="color:${col(h.used)}">${Array.from({length:10},(_,i)=>`<s class="${i<n?"f":""}"></s>`).join("")}</span><span>${fmt(h)}</span>`},
+  panel:ps=>{const all=ps.flatMap(p=>p.limits.map(l=>({...l,p})));
+    // tightness: how far usage runs ahead of time elapsed (or raw usage when the window hasn't started)
+    all.sort((a,b)=>(b.used-(b.elapsed??0))-(a.used-(a.elapsed??0))||b.used-a.used);
+    const errs=ps.filter(p=>p.error);
+    return `<div class="row" style="margin-bottom:6px"><span class="h">What runs out first</span><span class="small">bar = window · white = now · fill = ${word()}</span></div>
+    ${errs.map(p=>`<p class="err"><span class="mark ${p.id}">${p.mark}</span> ${p.error}</p>`).join("")}
+    ${all.map((l,i)=>{const ahead=l.elapsed==null?null:l.used-l.elapsed;return `<div style="margin-top:${i?10:4}px"><div class="row"><span><span class="mark ${l.p.id}">${l.p.mark}</span> ${l.p.id==="claude"?"":l.pool+" · "}${l.win==="5h"?"5-hour":"Weekly"}${tag(l)}</span><span>${fmt(l)} <span class="small">${ahead==null?"not started":ahead>0?`${ahead} pts ahead of pace`:`${-ahead} pts under pace`} · resets ${l.reset}</span></span></div>
+      <div class="tl"><div class="seg" style="left:0;width:${fill(l)}%;background:${col(l.used)}"></div>${l.elapsed==null?"":`<div class="now" style="left:${l.elapsed}%"></div>`}</div></div>`}).join("")}`}}
+};
+function ring(a,b,s){const r1=s/2-1.5,r2=s/2-(s>30?9:5),sw=s>30?6:2.5;
+  const arc=(l,r)=>{if(!l)return"";const c=2*Math.PI*r;return `<circle cx="${s/2}" cy="${s/2}" r="${r}" fill="none" stroke="#ffffff1c" stroke-width="${sw}"/><circle cx="${s/2}" cy="${s/2}" r="${r}" fill="none" stroke="${col(l.used)}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${c*fill(l)/100} ${c}" transform="rotate(-90 ${s/2} ${s/2})"/>`};
+  return `<svg width="${s}" height="${s}" style="flex:none">${arc(a,r1)}${arc(b,r2)}</svg>`}
+function btns(id,opts,key){const el=document.getElementById(id);el.querySelectorAll("button").forEach(b=>b.remove());
+  for(const[k,lab]of opts){const b=document.createElement("button");b.textContent=lab;b.className=st[key]===k?"on":"";b.onclick=()=>{st[key]=k;draw()};el.appendChild(b)}}
+function draw(){const v=V[st.v];
+  btns("ctlV",[["a","A · Twin meters"],["b","B · Rings"],["c","C · Ledger"],["d","D · Runs out first"]],"v");
+  btns("ctlS",Object.entries(SCEN).map(([k,s])=>[k,s.label]),"s");
+  btns("ctlM",[["left","% left"],["used","% used"]],"m");
+  document.getElementById("pitch").textContent=PITCH[st.v];
+  document.getElementById("chips").innerHTML=prov().map(p=>`<span class="chip">${v.bar(p)}</span>`).join("");
+  document.getElementById("panel").style.display=st.open?"":"none";
+  document.getElementById("panel").innerHTML=v.panel(prov());
+  history.replaceState(null,"","?v="+st.v);
+  document.getElementById("state").textContent="state: "+JSON.stringify({design:st.v,scenario:st.s,number:st.m,panelOpen:st.open,barHeadline:prov().map(p=>p.error?`${p.name}: error`:`${p.name}: ${head(p).pool} 5h ${fmt(head(p))} ${word()}`)});
+}
+document.getElementById("chips").onclick=()=>{st.open=!st.open;draw()};
+draw();
+</script></body></html>
