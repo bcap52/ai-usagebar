@@ -30,7 +30,9 @@ const LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const QUOTA_USER_AGENT: &str = "antigravity";
+/// The endpoint leaves the Gemini group out unless the caller names itself the
+/// way the `agy` CLI does.
+const QUOTA_USER_AGENT: &str = "antigravity/cli/1.6.1 linux/amd64";
 const LOAD_CODE_ASSIST_USER_AGENT: &str = "agy";
 const OAUTH_CACHE_FILE: &str = "oauth.json";
 
@@ -506,7 +508,7 @@ mod tests {
             .match_header("authorization", "Bearer AT")
             .match_header("content-type", "application/json")
             .match_header("accept", "application/json")
-            .match_header("user-agent", "antigravity")
+            .match_header("user-agent", QUOTA_USER_AGENT)
             .match_body("{}")
             .with_status(500)
             .with_body("boom")
@@ -516,7 +518,7 @@ mod tests {
         let prod = server
             .mock("POST", "/prod/quota")
             .match_header("authorization", "Bearer AT")
-            .match_header("user-agent", "antigravity")
+            .match_header("user-agent", QUOTA_USER_AGENT)
             .with_status(200)
             .with_body(r#"{"response":{"buckets":[{"modelId":"gemini","remainingFraction":0.5}]}}"#)
             .expect(1)

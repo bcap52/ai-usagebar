@@ -21,9 +21,9 @@ The user's own layout, deliberately different from upstream:
   at once, no provider tabs. `Model.js` `normalizeSection` turns every metric into
   **% left** (100 − used); severity keeps Rust's used-based value.
 - **Antigravity pool:** `Model.js` `batteryPair` prefers the Gemini rows and falls back
-  to whichever pool arrived. Google's cloud quota API sends no Gemini group; only
-  Antigravity's local server does, so `fetch.rs` `carry_gemini` keeps the last Gemini
-  reading while the app is closed.
+  to whichever pool arrived. Google's cloud quota API sends the Gemini group only
+  when the User-Agent looks like the `agy` CLI (`cloud.rs` `QUOTA_USER_AGENT`); if it is
+  missing, `fetch.rs` `carry_gemini` keeps the last Gemini reading.
 - **Antigravity auth:** `[antigravity] oauth_client_id`/`oauth_client_secret` in the
   user's config come from the installed app (`/opt/Antigravity/resources/bin/language_server`);
   that is what lets the cloud fallback refresh the session.
@@ -279,9 +279,8 @@ vendor's response shape drifts:
   hard failure.
   Discovered ports are grouped per pid and emitted rank by rank (`probe_order`),
   so with two products up every RPC listener is probed before any TLS one.
-  With no local server at all, or when `agy` reports its undiscoverable CSRF
-  token (a genuinely signed-out server keeps its own diagnosis), `fetch.rs`
-  falls back to the Google
+  When no local server answers (app 2.41.2 no longer publishes its CSRF token,
+  and its helper ports and T3 Code's agent answer 401), `fetch.rs` falls back to the Google
   OAuth session Antigravity saved in the OS keyring or the CLI file
   `~/.gemini/antigravity-cli/antigravity-oauth-token` (`credential.rs`:
   Credential Manager on Windows, `security` on macOS, `secret-tool` on

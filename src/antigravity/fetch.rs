@@ -17,10 +17,8 @@
 //! When no usable product is running there is still a way to answer:
 //! Antigravity keeps the Google session it signed in with in the OS keyring,
 //! and the same quota summary is served by the Cloud Code API. That is the
-//! *fallback*, taken when no local server was found or when `agy` reports that
-//! its undiscoverable CSRF token is required. Every other local rejection — a
-//! server that is signed out or answering on the wrong protocol — keeps its
-//! own diagnosis.
+//! *fallback*, taken whenever no local server gives an answer. A local
+//! rejection is reported only when there is no saved session to use instead.
 
 use std::time::Duration;
 
@@ -139,7 +137,12 @@ pub async fn fetch_snapshot_at(
         Ok(session) => Origin::Local(Ok(session)),
         Err(error) => match remote_fallback_reason(&error) {
             Some(reason) => Origin::Remote(saved_session(remote.credential, reason)),
-            None => Origin::Local(Err(error)),
+            // The app's helper ports and T3 Code's agent all answer 401 to
+            // this probe, so a 401 does not prove the user is signed out.
+            None => match saved_session(remote.credential, RemoteFallbackReason::NoLocalServer) {
+                Ok(token) => Origin::Remote(Ok(token)),
+                Err(_) => Origin::Local(Err(error)),
+            },
         },
     };
     let account = origin.account();
@@ -229,9 +232,9 @@ impl RemoteFallbackReason {
     }
 }
 
-/// Local failures the saved Google session is allowed to answer. The `agy`
-/// response is matched structurally and exactly; an arbitrary local `401`
-/// remains a signed-out diagnosis and never triggers remote traffic.
+/// Local failures that say nothing useful on their own, so that without a saved
+/// session the user is told how to get one. Any other local failure also uses
+/// the saved session, but is reported as it is when there is none.
 fn remote_fallback_reason(error: &AppError) -> Option<RemoteFallbackReason> {
     if matches!(error, AppError::Credentials(message) if message == NO_LOCAL_SERVER) {
         Some(RemoteFallbackReason::NoLocalServer)
@@ -1295,12 +1298,12 @@ fn parse_proc_net_line(line: &str) -> Option<(u16, u64)> {
 // Cache
 // ---------------------------------------------------------------------------
 
-/// Google's cloud quota endpoint sends no Gemini group; only Antigravity's own
-/// local server reports it. While Antigravity is closed, keep the Gemini windows
-/// it last reported (nothing spends that quota with the app shut), and once a
-/// window's reset has passed, show it as rolled over (0% used, not started).
-/// shortcut: usage from another machine on the same account is not seen until
-/// Antigravity opens here; upgrade if Google ever exposes Gemini in the cloud API.
+/// Safety net for a cloud answer without the Gemini group, which Google sends
+/// only to callers it takes for the CLI (`cloud::QUOTA_USER_AGENT`): keep the
+/// Gemini windows last reported, and once a window's reset has passed, show it
+/// as rolled over (0% used, not started).
+/// shortcut: a carried reading is not marked as old; mark it if Google drops
+/// the group again.
 fn carry_gemini(
     mut snap: AntigravitySnapshot,
     previous: Option<&[u8]>,
@@ -2845,7 +2848,7 @@ mod tests {
     /// `agy` exposes the local RPC port but, unlike the desktop products, does
     /// not expose the CSRF token needed to use it. That one precise response is
     /// equivalent to having no usable local source, so the saved session may
-    /// answer without weakening the normal signed-out-server rule below.
+    /// answer.
     #[tokio::test]
     async fn agys_missing_csrf_response_uses_the_saved_session() {
         let mut server = mockito::Server::new_async().await;
@@ -3103,39 +3106,44 @@ mod tests {
         assert!(rendered.contains("saved Google session"), "{rendered}");
     }
 
-    /// A local server that is up but signed out is its own diagnosis; the
-    /// saved session must not paper over it.
+    /// The Antigravity app's helper ports and T3 Code's agent answer 401 while
+    /// the saved session is fine, so a 401 is reported only without one.
     #[tokio::test]
-    async fn a_signed_out_local_server_is_reported_rather_than_bypassed() {
+    async fn a_local_401_uses_the_saved_session_and_is_reported_only_without_one() {
         let mut server = mockito::Server::new_async().await;
         let eps = endpoints(&server);
         let status_path = format!("/{STATUS_RPC}");
         let _status = server
             .mock("POST", status_path.as_str())
             .with_status(401)
+            .with_body("unauthorized\n")
+            .expect(2)
             .create_async()
             .await;
         let quota = quota_mock(&mut server, "KEYRING-AT")
-            .expect(0)
+            .expect(1)
             .create_async()
             .await;
         let blob = keyring_blob(VALID, true);
+        let with = |credential| RemoteOverride {
+            credential,
+            endpoints: Some(&eps),
+            local_bases: Some(vec![server.url()]),
+        };
+
         let (_td, cache) = fixture();
+        let outcome = run(&cache, with(SavedCredential::Blob(&blob)), Duration::ZERO)
+            .await
+            .expect("saved session answers");
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Remote);
+        assert!(!outcome.stale);
 
-        let err = run(
-            &cache,
-            RemoteOverride {
-                credential: SavedCredential::Blob(&blob),
-                endpoints: Some(&eps),
-                local_bases: Some(vec![server.url()]),
-            },
-            Duration::ZERO,
-        )
-        .await
-        .expect_err("signed-out local server");
-
-        quota.assert_async().await;
+        let (_td, cache) = fixture();
+        let err = run(&cache, with(SavedCredential::Absent), Duration::ZERO)
+            .await
+            .expect_err("nothing saved");
         assert!(matches!(err, AppError::Http { status: 401, .. }), "{err}");
+        quota.assert_async().await;
     }
 
     /// The remote path falls back exactly like the local one: the last good

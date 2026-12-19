@@ -27,6 +27,10 @@ Each release is also published at
   (`19.150778`) and `onDemandSettings.enabled: null`. The parser rounds the
   percent and treats null as off, so a real macOS session no longer dies as
   schema drift.
+- **Antigravity stuck on "cached" while it is running.** The app no longer
+  publishes its CSRF token and its helper ports answer 401, which blocked the
+  saved Google session. Any local failure now uses that session, and the cloud
+  quota request gets the Gemini group too.
 
 ## [1.20.2] — 2026-09-19
 
